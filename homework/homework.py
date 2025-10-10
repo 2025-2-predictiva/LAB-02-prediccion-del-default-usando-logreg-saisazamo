@@ -114,111 +114,107 @@ from sklearn.metrics import (
 )
 
 
-train = pd.read_csv(
-    "files/input/train_data.csv.zip",  # archivo comprimido en .zip
-    index_col=False,                      
-    compression="zip",                    
-)
+# =========================================================
+# Function to package the step 1 and 2: Data Loading and Preprocessing
+# =========================================================
+def load_data(train_path, test_path):
+    """Load and preprocess training and test data."""
+    train = pd.read_csv(train_path, compression="zip")
+    test = pd.read_csv(test_path, compression="zip")
 
-test = pd.read_csv(
-    "files/input/test_data.csv.zip",  # archivo comprimido en .zip
-    index_col=False,                      
-    compression="zip",                    # indicar que está comprimido
-)
+    # Rename target
+    train.rename(columns={"default payment next month": "default"}, inplace=True)
+    test.rename(columns={"default payment next month": "default"}, inplace=True)
+
+    # Drop ID if exists
+    train.drop(columns=["ID"], inplace=True, errors="ignore")
+    test.drop(columns=["ID"], inplace=True, errors="ignore")
+
+    # Drop NA
+    train.dropna(inplace=True)
+    test.dropna(inplace=True)
+
+    # Filter invalid categories and information that is not available
+    for df in [train, test]:
+        df.query("MARRIAGE != 0 and EDUCATION != 0", inplace=True)
+        df.loc[df["EDUCATION"] > 4, "EDUCATION"] = 4
+
+    X_train = train.drop(columns=["default"])
+    y_train = train["default"]
+
+    X_test = test.drop(columns=["default"])
+    y_test = test["default"]
+
+    return X_train, y_train, X_test, y_test
+
+# =========================================================
+# Function to package the step 3: Pipeline Construction
+# =========================================================
+def build_pipeline(categorical_cols, numerical_cols):
+    """Builds a preprocessing + feature selection + model pipeline."""
+    preprocessor = ColumnTransformer(
+        transformers=[
+            ("cat", OneHotEncoder(handle_unknown="ignore"), categorical_cols),
+            ("num", MinMaxScaler(), numerical_cols)
+        ],
+        remainder="passthrough"
+    )
+
+    model = LogisticRegression(random_state=42)
+
+    pipe = Pipeline(steps=[
+        ("preprocessor", preprocessor),
+        ("select", SelectKBest(score_func=f_classif)),
+        ("model", model)
+    ])
+    return pipe
+
+# =========================================================
+# Function to package the step 4: Model Training and Optimization
+# =========================================================
+def train_model(pipe, X_train, y_train):
+    """Perform grid search and return the best estimator."""
+    param_grid = {
+        "select__k": [1, 2, 3, 5, 10],
+        "model__C": [0.01, 0.1, 0.5, 1, 10, 100],
+        "model__solver": ["liblinear", "saga"],
+        "model__penalty": ["l1", "l2"],
+        "model__max_iter": [100, 200, 1000]
+    }
+
+    grid = GridSearchCV(
+        estimator=pipe,
+        param_grid=param_grid,
+        cv=10,
+        scoring="balanced_accuracy",
+        n_jobs=-1,
+        verbose=2
+    )
+
+    grid.fit(X_train, y_train)
+
+    print("\n The Best parameters are:")
+    print(grid.best_params_)
+    print("The Best balanced accuracy is:", grid.best_score_)
+
+    return grid
 
 
-# Renombrar la variable target
-train.rename(columns={"default payment next month": "default"}, inplace=True)
-test.rename(columns={"default payment next month": "default"}, inplace=True)
+# =========================================================
+# Function to save the model: Step 5
+# =========================================================
+def save_model(model, path="files/models/model.pkl.gz"):
+    """Compress and save trained model."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with gzip.open(path, "wb") as f:
+        pickle.dump(model, f)
+    print(f"Model saved at: {path}")
 
-# Eliminar ID
-if "ID" in train.columns:
-    train.drop(columns=["ID"], inplace=True)
-    test.drop(columns=["ID"], inplace=True)
-    
-
-#Eliminar filas con NA
-train.dropna(inplace=True)
-test.dropna(inplace=True)
-
-
-# EDUCATION > 4 => 4 (others)
-train.loc[train["EDUCATION"] > 4, "EDUCATION"] = 4
-test.loc[test["EDUCATION"] > 4, "EDUCATION"] = 4
-
-
-# =======================
-# Paso 2. División X/y
-# =======================
-X_train = train.drop(columns=["default"])
-y_train = train["default"]
-
-X_test = test.drop(columns=["default"])
-y_test = test["default"]
-
-# =======================
-# Paso 3. Pipeline
-# =======================
-categorical_cols = ["SEX","EDUCATION","MARRIAGE"]
-numerical_cols = [col for col in X_train.columns if col not in categorical_cols]
-
-
-preprocessor = ColumnTransformer(
-    transformers=[
-        ("cat", OneHotEncoder(handle_unknown="ignore"), categorical_cols),
-        ("num", MinMaxScaler(), numerical_cols)
-    ],
-   remainder="passthrough"
-)
-
-model = LogisticRegression(random_state=42)
-
-pipe = Pipeline(steps=[
-    ("preprocessor", preprocessor),
-    ("select", SelectKBest(score_func=f_classif)),
-    ("model", model)
-])
-
-# =======================
-# Paso 4. Optimización
-# =======================
-param_grid = {
-    "select__k": [1, 2, 3, 5, 10],
-    "model__C": [0.01, 0.1, 0,5, 1, 10, 100],
-    "model__solver": ["liblinear", "saga"],
-    "model__penalty": ["l1", "l2"],
-    "model__max_iter":[100, 200, 1000]
-}
-
-grid = GridSearchCV(
-    pipe,
-    param_grid=param_grid,
-    cv=10,
-    scoring="balanced_accuracy",
-    n_jobs=-1,
-    verbose=2
-)
-
-grid.fit(X_train, y_train)
-print("Best parameters:")
-print(grid.best_params_)
-print("Best CV balanced accuracy:", grid.best_score_)
-
-# =======================
-# Paso 5. Guardar modelo
-# =======================
-
-best_model_path = 'files/models'
-os.makedirs(best_model_path, exist_ok=True)
-
-with gzip.open(os.path.join(best_model_path, "model.pkl.gz"), "wb") as f:
-    pickle.dump(grid, f)
-    
-
-# =======================
-# Paso 6. Métricas
-# =======================
+# =========================================================
+# Functions to package the metrics and evaluation
+# =========================================================
 def compute_metrics(y_true, y_pred, dataset_name):
+    """Compute standard classification metrics."""
     return {
         "type": "metrics",
         "dataset": dataset_name,
@@ -228,32 +224,66 @@ def compute_metrics(y_true, y_pred, dataset_name):
         "f1_score": f1_score(y_true, y_pred)
     }
 
-y_train_pred = grid.predict(X_train)
-y_test_pred = grid.predict(X_test)
 
-metrics = []
-metrics.append(compute_metrics(y_train, y_train_pred, "train"))
-metrics.append(compute_metrics(y_test, y_test_pred, "test"))
-
-# =======================
-# Paso 7. Confusion Matrix
-# =======================
 def compute_conf_matrix(y_true, y_pred, dataset_name):
-    cm = confusion_matrix(y_true, y_pred, labels=[0,1])
+    """Compute confusion matrix as JSON-compatible dict."""
+    cm = confusion_matrix(y_true, y_pred, labels=[0, 1])
     return {
         "type": "cm_matrix",
         "dataset": dataset_name,
-        "true_0": {"predicted_0": int(cm[0,0]), "predicted_1": int(cm[0,1])},
-        "true_1": {"predicted_0": int(cm[1,0]), "predicted_1": int(cm[1,1])}
+        "true_0": {"predicted_0": int(cm[0, 0]), "predicted_1": int(cm[0, 1])},
+        "true_1": {"predicted_0": int(cm[1, 0]), "predicted_1": int(cm[1, 1])}
     }
+    
+def evaluate_model(model, X_train, y_train, X_test, y_test):
+    """Generate full set of metrics and confusion matrices."""
+    y_train_pred = model.predict(X_train)
+    y_test_pred = model.predict(X_test)
 
-metrics.append(compute_conf_matrix(y_train, y_train_pred, "train"))
-metrics.append(compute_conf_matrix(y_test, y_test_pred, "test"))
+    metrics = [
+        compute_metrics(y_train, y_train_pred, "train"),
+        compute_metrics(y_test, y_test_pred, "test"),
+        compute_conf_matrix(y_train, y_train_pred, "train"),
+        compute_conf_matrix(y_test, y_test_pred, "test"),
+    ]
+    return metrics
 
-metrics_path = 'files/output/'
-os.makedirs(metrics_path, exist_ok=True)
+def save_metrics(metrics, path="files/output/metrics.json"):
+    """Save metrics to JSON lines format."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        for m in metrics:
+            f.write(json.dumps(m) + "\n")
+    print(f"The Metrics saved at: {path}")
+    
 
-# Guardar JSON
-with open("files/output/metrics.json", "w") as f:
-    for m in metrics:
-        f.write(json.dumps(m) + "\n")
+# =========================================================
+# Orchestration of the process
+# =========================================================
+
+# =========================================================
+# Main Execution
+# =========================================================
+def main():
+    # Step 1: Load data
+    X_train, y_train, X_test, y_test = load_data(
+        "files/input/train_data.csv.zip",
+        "files/input/test_data.csv.zip"
+    )
+
+    # Step 2: Build pipeline
+    categorical_cols = ["SEX", "EDUCATION", "MARRIAGE"]
+    numerical_cols = [c for c in X_train.columns if c not in categorical_cols]
+    pipe = build_pipeline(categorical_cols, numerical_cols)
+
+    # Step 3: Train model
+    grid = train_model(pipe, X_train, y_train)
+
+    # Step 4: Evaluate and save
+    metrics = evaluate_model(grid, X_train, y_train, X_test, y_test)
+    save_model(grid)
+    save_metrics(metrics)
+
+
+if __name__ == "__main__":
+    main()
